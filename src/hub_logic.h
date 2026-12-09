@@ -135,19 +135,19 @@ struct Motor {
 };
 
 // CALIBRATE: the protocol leaves these numbers to the engineering team ("固件中的阶段配置表"). They are 0..1, 0 = stop,
-// and they are the only thing to edit. These first values are deliberately moderate. Test with the motor path
-// unpowered first, then raise them. A Hub being inactive does not by itself stop the motors (protocol section 3).
+// and they are the only thing to edit. The default while a match is running is full speed (1.0), as the old
+// firmware did. Lower it per phase here, or for everything at once with -D MOTOR_SCALE. A Hub being inactive does not by itself stop the motors (protocol section 3).
 inline Motor motorPreset(Phase p) {
   switch (p) {
-    case AUTO:             return {0.50f, 0.50f};
-    case AUTO_DRAIN:       return {0.50f, 0.50f};
-    case TRANSITION_SHIFT: return {0.50f, 0.50f};
-    case SHIFT_1:          return {0.50f, 0.50f};
-    case SHIFT_2:          return {0.50f, 0.50f};
-    case SHIFT_3:          return {0.50f, 0.50f};
-    case SHIFT_4:          return {0.50f, 0.50f};
-    case ENDGAME:          return {0.50f, 0.50f};
-    case POST_DRAIN:       return {0.50f, 0.50f};
+    case AUTO:             return {1.00f, 1.00f};
+    case AUTO_DRAIN:       return {1.00f, 1.00f};
+    case TRANSITION_SHIFT: return {1.00f, 1.00f};
+    case SHIFT_1:          return {1.00f, 1.00f};
+    case SHIFT_2:          return {1.00f, 1.00f};
+    case SHIFT_3:          return {1.00f, 1.00f};
+    case SHIFT_4:          return {1.00f, 1.00f};
+    case ENDGAME:          return {1.00f, 1.00f};
+    case POST_DRAIN:       return {1.00f, 1.00f};
     default:               return {0.0f, 0.0f};  // IDLE PRESTART POST_MATCH STAFF_SAFE ALL_SAFE ABORTED TIMEOUT
   }
 }

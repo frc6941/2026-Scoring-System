@@ -54,9 +54,9 @@ The serial log (115200 baud) shows the address, every phase change and the total
 
 ## Motor presets
 
-The protocol leaves the numbers to the engineering team. `motorPreset()` in `hub_logic.h` ships with a moderate `0.50 / 0.50` in
-every running phase and `0 / 0` everywhere else (IDLE, PRESTART, POST_MATCH, STAFF_SAFE, ALL_SAFE, ABORTED, TIMEOUT). These are
-**uncalibrated first values**. Test with the motors unpowered, then raise them. `-D MOTOR_SCALE=0.5` scales every output while
+The protocol leaves the numbers to the engineering team. `motorPreset()` in `hub_logic.h` ships with `1.00 / 1.00` (full speed, as the old firmware ran) in
+every running phase and `0 / 0` everywhere else (IDLE, PRESTART, POST_MATCH, STAFF_SAFE, ALL_SAFE, ABORTED, TIMEOUT). The numbers are
+uncalibrated defaults. Test a new build with the motors unpowered first. `-D MOTOR_SCALE=0.5` scales every output down while
 calibrating.
 
 ## Not covered by the protocol text, so decided here
