@@ -52,12 +52,12 @@ for bench work only.
 
 The serial log (115200 baud) shows the address, every phase change and the totals; it never prints a key.
 
-## Motor presets
+## Motor speed
 
-The protocol leaves the numbers to the engineering team. `motorPreset()` in `hub_logic.h` ships with `1.00 / 1.00` (full speed, as the old firmware ran) in
-every running phase and `0 / 0` everywhere else (IDLE, PRESTART, POST_MATCH, STAFF_SAFE, ALL_SAFE, ABORTED, TIMEOUT). The numbers are
-uncalibrated defaults. Test a new build with the motors unpowered first. `-D MOTOR_SCALE=0.5` scales every output down while
-calibrating.
+While a match is running the motors are **always at full speed (1.0)**, in every running phase (AUTO through POST_DRAIN). It is
+one constant, `MOTOR_RUN_SPEED` in `hub_logic.h`, with no per-phase table and no scaling. Everywhere else (IDLE, PRESTART,
+POST_MATCH, STAFF_SAFE, ALL_SAFE, ABORTED, TIMEOUT) it is 0. Engineering overrides can still change it briefly, as the protocol
+requires, but never in the safe states.
 
 ## Not covered by the protocol text, so decided here
 

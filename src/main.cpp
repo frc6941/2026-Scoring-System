@@ -70,9 +70,6 @@ constexpr size_t SENSORS = 4;
 #ifndef UNO_MOTOR_FROM_FEEDER
 #define UNO_MOTOR_FROM_FEEDER 0
 #endif
-#ifndef MOTOR_SCALE
-#define MOTOR_SCALE 1.0f   // global ceiling on motor duty while calibrating
-#endif
 
 enum UnoPattern : uint8_t {
   U_OFF = 0, U_RED, U_BLUE, U_RED_FLASH, U_BLUE_FLASH, U_RED_CHASE, U_BLUE_CHASE, U_GREEN, U_PURPLE, U_WHITE
@@ -171,8 +168,8 @@ Outputs computeOutputs(uint64_t nowUs) {
   const bool matchOrBench = inMatch(phase) || (BENCH_MOTOR_TEST && (phase == IDLE || phase == PRESTART));
   if (!matchOrBench) out.motor = {0.0f, 0.0f};
   if (phase == ABORTED || phase == TIMEOUT) out.led = Led{};
-  out.motor.rollers = constrain(out.motor.rollers * MOTOR_SCALE, 0.0f, 1.0f);
-  out.motor.feeder = constrain(out.motor.feeder * MOTOR_SCALE, 0.0f, 1.0f);
+  out.motor.rollers = constrain(out.motor.rollers, 0.0f, 1.0f);
+  out.motor.feeder = constrain(out.motor.feeder, 0.0f, 1.0f);
   return out;
 }
 
