@@ -26,7 +26,7 @@ defaults to 8094 (change it with `-D ARENA_PORT=...`).
 
 ## Hardware, unchanged
 
-W5500 on SPI (CS 14, MISO 12, MOSI 11, SCK 13). Photogates on GPIO 33, 34, 35, 36 (low = blocked). GPIO 15 -> Uno D2, 9600 baud,
+W5500 on SPI (CS 14, MISO 12, MOSI 11, SCK 13). Photogates on GPIO 40, 41, 42, 47 (low = blocked). GPIO 15 -> Uno D2, 9600 baud,
 6-byte frames. The Uno firmware in `uno/` is **not** changed and does not need re-flashing.
 
 The Uno has one motor output and ten fixed light patterns; the protocol has two motors and free colours. So: the motor follows

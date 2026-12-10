@@ -8,7 +8,7 @@
  *   sensor task (core 0, 1 kHz)   four photogates -> confirmed balls with their first-blocked time
  *   loop() (core 1)               sync client, engineering server, phase logic, Uno link every 40 ms
  *
- * Hardware is unchanged: W5500 on SPI (CS 14, MISO 12, MOSI 11, SCK 13), photogates on GPIO 33..36 (low = blocked),
+ * Hardware is unchanged: W5500 on SPI (CS 14, MISO 12, MOSI 11, SCK 13), photogates on GPIO 40, 41, 42, 47 (low = blocked),
  * GPIO 15 -> Uno D2 at 9600 baud, 6-byte frames (the Uno firmware in uno/ is not changed).
  */
 
@@ -61,7 +61,7 @@ constexpr int UNO_COMMAND_TX_PIN = 15;
 constexpr uint32_t UNO_COMMAND_BAUD = 9600;
 constexpr unsigned long UNO_COMMAND_INTERVAL_MS = 40;
 constexpr uint8_t UNO_SYNC_0 = 0xA5, UNO_SYNC_1 = 0x5A, UNO_VERSION = 0xA0;
-constexpr int IR_PINS[] = {33, 34, 35, 36};
+constexpr int IR_PINS[] = {40, 41, 42, 47};   // both Hubs, as wired (33..37 are not usable inputs on a PSRAM module)
 constexpr size_t SENSORS = 4;
 
 // The Uno has ONE motor output (D9) and ten fixed light patterns. The protocol has two motor targets and free colours,
