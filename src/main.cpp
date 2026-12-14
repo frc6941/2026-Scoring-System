@@ -6,10 +6,14 @@
  * hub_logic.h and is tested on a laptop; this file is the hardware around it.
  *
  *   sensor task (core 0, 1 kHz)   four photogates -> confirmed balls with their first-blocked time
- *   loop() (core 1)               sync client, engineering server, phase logic, Uno link every 40 ms
+ *   loop() (core 1)               sync client, engineering server, phase logic, outputs every 40 ms
  *
- * Hardware is unchanged: W5500 on SPI (CS 14, MISO 12, MOSI 11, SCK 13), photogates on GPIO 40, 41, 42, 47 (low = blocked),
- * GPIO 15 -> Uno D2 at 9600 baud, 6-byte frames (the Uno firmware in uno/ is not changed).
+ * Two boards (HUB_BOARD_WAVESHARE):
+ *   0  ESP32-S3 + W5500 module + Uno: W5500 on SPI (CS 14, MISO 12, MOSI 11, SCK 13), photogates on GPIO 40, 41, 42, 47
+ *      (low = blocked), GPIO 15 -> Uno D2 at 9600 baud, 6-byte frames (the Uno firmware in uno/ draws the lights and motor).
+ *   1  Waveshare ESP32-S3-POE-ETH-8DI-8DO, no Uno: on-board W5500 (CS 16, MISO 14, MOSI 13, SCK 15, RST 39), photogates
+ *      on DI1..DI4 (GPIO 4..7, low = blocked), motor PWM on header IO1 (GPIO 1, Talon FX yellow wire; green to GND),
+ *      WS2812 strip data on header RXD (GPIO 44). The 8 DO terminals are not used.
  */
 
 #include <Arduino.h>
@@ -20,6 +24,14 @@
 #include <math.h>
 
 #include "hub_logic.h"
+
+#ifndef HUB_BOARD_WAVESHARE
+#define HUB_BOARD_WAVESHARE 0
+#endif
+#if HUB_BOARD_WAVESHARE
+#include <FastLED.h>
+#include <esp_task_wdt.h>
+#endif
 
 #ifndef HUB_IS_RED
 #define HUB_IS_RED 0
@@ -56,24 +68,39 @@ constexpr unsigned long SYNC_DEADLINE_MS = 200;     // a request that has not fi
 constexpr size_t RX_MAX = 640;
 
 // ---- hardware -----------------------------------------------------------------------------------------------------
+constexpr unsigned long OUTPUT_INTERVAL_MS = 40;
+#if HUB_BOARD_WAVESHARE
+constexpr int W5500_CS = 16, W5500_MISO = 14, W5500_MOSI = 13, W5500_SCK = 15, W5500_RST = 39;
+constexpr int IR_PINS[] = {4, 5, 6, 7};       // DI1..DI4; a conducting sensor drives the optocoupler and the pin goes low
+constexpr int MOTOR_PIN = 1;                  // header IO1
+constexpr int LED_PIN = 44;                   // header RXD (UART0 is unused: the log is on native USB)
+constexpr uint16_t LED_COUNT = 300;
+constexpr uint32_t MOTOR_PWM_HZ = 200;        // the same signal the Uno made: 1500 us stopped, 1350 us full forward
+constexpr uint8_t MOTOR_PWM_BITS = 14;
+constexpr float MOTOR_NEUTRAL_US = 1500.0f, MOTOR_FULL_FORWARD_US = 1350.0f;
+constexpr uint32_t LOOP_WATCHDOG_MS = 1000;   // a stuck loop reboots, which stops the PWM and so the motor
+#else
 constexpr int W5500_CS = 14, W5500_MISO = 12, W5500_MOSI = 11, W5500_SCK = 13;
 constexpr int UNO_COMMAND_TX_PIN = 15;
 constexpr uint32_t UNO_COMMAND_BAUD = 9600;
-constexpr unsigned long UNO_COMMAND_INTERVAL_MS = 40;
 constexpr uint8_t UNO_SYNC_0 = 0xA5, UNO_SYNC_1 = 0x5A, UNO_VERSION = 0xA0;
 constexpr int IR_PINS[] = {40, 41, 42, 47};   // both Hubs, as wired (33..37 are not usable inputs on a PSRAM module)
+#endif
 constexpr size_t SENSORS = 4;
 
-// The Uno has ONE motor output (D9) and ten fixed light patterns. The protocol has two motor targets and free colours,
-// so: the physical motor follows `rollers`, `feeder` is carried in the status but has nothing to drive, PULSE is shown
-// as the Uno's flash, and brightness cannot be changed. Change UNO_MOTOR_FROM_FEEDER to 1 to drive it from the feeder.
+// There is ONE motor output (the Uno's D9, or IO1). The protocol has two motor targets, so the physical motor follows
+// `rollers` and `feeder` is carried in the status but has nothing to drive. Change UNO_MOTOR_FROM_FEEDER to 1 to drive
+// it from the feeder. The Uno also has only ten fixed light patterns: PULSE is its flash and brightness cannot change.
+// The Waveshare board draws the requested colour and brightness itself, PULSE as the same flash.
 #ifndef UNO_MOTOR_FROM_FEEDER
 #define UNO_MOTOR_FROM_FEEDER 0
 #endif
 
+#if !HUB_BOARD_WAVESHARE
 enum UnoPattern : uint8_t {
   U_OFF = 0, U_RED, U_BLUE, U_RED_FLASH, U_BLUE_FLASH, U_RED_CHASE, U_BLUE_CHASE, U_GREEN, U_PURPLE, U_WHITE
 };
+#endif
 
 // ---- sensor task: balls --------------------------------------------------------------------------------------------
 // A ball is a beam that goes blocked and stays blocked for CONFIRM_MS. Its time is when it FIRST went blocked, which is
@@ -129,7 +156,9 @@ uint64_t oldestPending() {
 MatchState state(MY_ALLIANCE);
 EthernetClient syncClient;
 EthernetServer engineeringServer(ENGINEERING_PORT);
+#if !HUB_BOARD_WAVESHARE
 HardwareSerial unoLink(1);
+#endif
 
 struct Override {
   bool active = false;
@@ -140,7 +169,7 @@ struct Override {
 Override override_;
 
 uint32_t syncOk = 0, syncFail = 0;
-unsigned long lastUnoMs = 0;
+unsigned long lastOutputMs = 0;
 
 // ---- outputs ------------------------------------------------------------------------------------------------------
 struct Outputs {
@@ -173,6 +202,59 @@ Outputs computeOutputs(uint64_t nowUs) {
   return out;
 }
 
+#if HUB_BOARD_WAVESHARE
+// ---- outputs: motor PWM and LED strip on this board -----------------------------------------------------------------
+CRGB leds[LED_COUNT];
+
+void setupOutputs() {
+  ledcAttach(MOTOR_PIN, MOTOR_PWM_HZ, MOTOR_PWM_BITS);
+  FastLED.addLeds<WS2812B, LED_PIN, GRB>(leds, LED_COUNT);
+  FastLED.setBrightness(255);
+}
+
+void setMotor(float duty) {
+  const float us = MOTOR_NEUTRAL_US - (MOTOR_NEUTRAL_US - MOTOR_FULL_FORWARD_US) * constrain(duty, 0.0f, 1.0f);
+  ledcWrite(MOTOR_PIN, (uint32_t)(us * MOTOR_PWM_HZ * (1u << MOTOR_PWM_BITS) / 1e6f + 0.5f));
+}
+
+CRGB scaledColor(uint32_t rgb, float brightness) {
+  CRGB c((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+  c.nscale8_video((uint8_t)(constrain(brightness, 0.0f, 1.0f) * 255.0f + 0.5f));
+  return c;
+}
+
+// The Uno's chase: a white-tipped band sweeping the strip twice a second over the base colour.
+void renderChase(const CRGB &base, const CRGB &white, unsigned long now) {
+  fill_solid(leds, LED_COUNT, base);
+  constexpr int chasePeriodMs = 500, chaseSpanMs = 250;
+  const int chaseIndex = (int)(((now % chasePeriodMs) * LED_COUNT) / chaseSpanMs) % LED_COUNT;
+  constexpr int halfWidth = (LED_COUNT * 44) / 100 / 2;
+  for (int offset = -halfWidth; offset <= halfWidth; ++offset) {
+    int target = (chaseIndex + offset) % LED_COUNT;
+    if (target < 0) target += LED_COUNT;
+    const uint8_t whiteMix = (uint8_t)(((halfWidth - abs(offset)) * 255) / halfWidth);
+    leds[target] = blend(base, white, whiteMix);
+  }
+}
+
+void renderLeds(const Led &led) {
+  const unsigned long now = millis();
+  const CRGB base = scaledColor(led.rgb, led.brightness);
+  switch (led.mode) {
+    case LedMode::Solid: fill_solid(leds, LED_COUNT, base); break;
+    case LedMode::Pulse: fill_solid(leds, LED_COUNT, (now % 1000) < 500 ? CRGB::Black : base); break;
+    case LedMode::Chase: renderChase(base, scaledColor(COLOR_WHITE, led.brightness), now); break;
+    case LedMode::Off:
+    default: fill_solid(leds, LED_COUNT, CRGB::Black); break;
+  }
+  FastLED.show();
+}
+
+void writeOutputs(const Outputs &out) {
+  setMotor(UNO_MOTOR_FROM_FEEDER ? out.motor.feeder : out.motor.rollers);
+  renderLeds(out.led);
+}
+#else
 UnoPattern nearestPattern(uint32_t rgb, bool preferRedBlue) {
   struct Candidate { uint32_t rgb; UnoPattern pattern; };
   static const Candidate candidates[] = {{COLOR_RED, U_RED}, {COLOR_BLUE, U_BLUE}, {COLOR_GREEN, U_GREEN},
@@ -215,6 +297,10 @@ void sendUnoFrame(const Outputs &out) {
   frame[sizeof(frame) - 1] = crc8Atm(frame, sizeof(frame) - 1);
   unoLink.write(frame, sizeof(frame));
 }
+
+void setupOutputs() { unoLink.begin(UNO_COMMAND_BAUD, SERIAL_8N1, -1, UNO_COMMAND_TX_PIN); }
+void writeOutputs(const Outputs &out) { sendUnoFrame(out); }   // one frame; the Uno stops itself after 300 ms of silence
+#endif
 
 // Case-insensitive search for a header name (the GNU extension for this is not guaranteed on this core).
 const char *findNoCase(const char *haystack, const char *needle) {
@@ -499,6 +585,13 @@ void serviceEngineering() {
 
 // ---- setup / loop -------------------------------------------------------------------------------------------------
 void connectEthernet() {
+#if HUB_BOARD_WAVESHARE
+  pinMode(W5500_RST, OUTPUT);                  // the on-board W5500's reset is wired to the ESP32: release it cleanly
+  digitalWrite(W5500_RST, LOW);
+  delay(10);
+  digitalWrite(W5500_RST, HIGH);
+  delay(200);
+#endif
   SPI.begin(W5500_SCK, W5500_MISO, W5500_MOSI, W5500_CS);
   Ethernet.init(W5500_CS);
   Ethernet.begin(MAC_ADDRESS, DEVICE_IP, GATEWAY_IP, GATEWAY_IP, SUBNET_MASK);
@@ -516,11 +609,30 @@ void setup() {
   delay(500);
   Serial.printf("\n=== Talos Field Control v1.7 Hub [%s] ===\n", HUB_ID);
   for (size_t i = 0; i < SENSORS; ++i) pinMode(IR_PINS[i], INPUT_PULLUP);
-  unoLink.begin(UNO_COMMAND_BAUD, SERIAL_8N1, -1, UNO_COMMAND_TX_PIN);
-  sendUnoFrame(Outputs{});                     // start with everything off
-  lastUnoMs = millis();
+  setupOutputs();
+  writeOutputs(Outputs{});                     // start with everything off
+  lastOutputMs = millis();
   xTaskCreatePinnedToCore(sensorTask, "gates", 4096, nullptr, 5, nullptr, 0);
   connectEthernet();
+#if HUB_BOARD_WAVESHARE
+  // No Uno to stop the motor on its own any more: if loop() ever stops, the watchdog reboots, and a rebooting ESP32
+  // sends no PWM, which a Talon FX treats as disabled.
+  const esp_task_wdt_config_t wdt = {LOOP_WATCHDOG_MS, 0, true};
+  if (esp_task_wdt_reconfigure(&wdt) != ESP_OK) esp_task_wdt_init(&wdt);
+  esp_task_wdt_add(nullptr);
+#endif
+}
+
+// Every blocking edge on the serial log, so the photogates can be checked with only a USB cable.
+void logGateEdges() {
+  static uint32_t seen[SENSORS] = {};
+  for (size_t i = 0; i < SENSORS; ++i) {
+    const uint32_t n = rawCounts[i];
+    if (n != seen[i]) {
+      seen[i] = n;
+      Serial.printf("[GATE] %u blocked (raw %lu)\n", (unsigned)(i + 1), (unsigned long)n);
+    }
+  }
 }
 
 void loop() {
@@ -540,9 +652,13 @@ void loop() {
                   (unsigned long)state.autoFuel(), (unsigned long)state.teleopFuel());
   }
 
-  if (millis() - lastUnoMs >= UNO_COMMAND_INTERVAL_MS) {
-    lastUnoMs = millis();
-    sendUnoFrame(computeOutputs(nowUs));       // one frame per interval; the Uno stops itself after 300 ms of silence
+  if (millis() - lastOutputMs >= OUTPUT_INTERVAL_MS) {
+    lastOutputMs = millis();
+    writeOutputs(computeOutputs(nowUs));
   }
+  logGateEdges();
+#if HUB_BOARD_WAVESHARE
+  esp_task_wdt_reset();
+#endif
   delay(1);
 }
