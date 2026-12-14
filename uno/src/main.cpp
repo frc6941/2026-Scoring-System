@@ -17,7 +17,10 @@
 constexpr uint8_t LED_PIN = 6;
 constexpr uint16_t LED_COUNT = 300;
 constexpr uint8_t MOTOR_PIN = 9;
-constexpr uint8_t COMMAND_RX_PIN = 2;
+#ifndef UNO_COMMAND_RX_PIN
+#define UNO_COMMAND_RX_PIN 2   // the red Hub's Uno is built with 12 (uno-red): its link moved off D2
+#endif
+constexpr uint8_t COMMAND_RX_PIN = UNO_COMMAND_RX_PIN;
 constexpr uint8_t COMMAND_UNUSED_TX_PIN = 4;
 constexpr uint32_t COMMAND_BAUD = 9600;
 constexpr unsigned long COMMAND_TIMEOUT_MS = 300;
@@ -52,6 +55,16 @@ size_t receivedFrameBytes = 0;
 LedPattern commandedPattern = LedPattern::Off;
 unsigned long lastValidFrameMs = 0;
 bool linkHealthy = false;
+
+#ifdef UNO_DIAG
+// Link statistics over USB once a second (env uno-diag / uno-red-diag): no bytes means no signal on the RX pin, bytes
+// with bad CRCs mean a garbled one, good frames with dark outputs mean the fault is past the Uno.
+uint32_t diagBytes = 0;
+uint32_t diagGoodFrames = 0;
+uint32_t diagBadFrames = 0;
+uint8_t diagMotorDuty = 0;
+unsigned long diagLastReportMs = 0;
+#endif
 
 uint8_t crc8Atm(const uint8_t *data, size_t length) {
   uint8_t crc = 0;
@@ -164,6 +177,9 @@ void applyValidFrame(const uint8_t *frame) {
   const bool patternChanged = newPattern != commandedPattern;
   commandedPattern = newPattern;
   applyMotorCommand((control & FRAME_MOTOR_ENABLE) != 0, frame[4]);
+#ifdef UNO_DIAG
+  diagMotorDuty = (control & FRAME_MOTOR_ENABLE) ? frame[4] : 0;
+#endif
   lastValidFrameMs = millis();
   linkHealthy = true;
 
@@ -196,15 +212,50 @@ void consumeCommandByte(uint8_t value) {
 
   receivedFrameBytes = 0;
   if (crc8Atm(receivedFrame, FRAME_SIZE - 1) == receivedFrame[FRAME_SIZE - 1]) {
+#ifdef UNO_DIAG
+    ++diagGoodFrames;
+#endif
     applyValidFrame(receivedFrame);
   }
+#ifdef UNO_DIAG
+  else {
+    ++diagBadFrames;
+  }
+#endif
 }
 
 void serviceCommandLink() {
   while (commandLink.available()) {
+#ifdef UNO_DIAG
+    ++diagBytes;
+#endif
     consumeCommandByte(static_cast<uint8_t>(commandLink.read()));
   }
 }
+
+#ifdef UNO_DIAG
+void reportDiagnostics() {
+  const unsigned long now = millis();
+  if (now - diagLastReportMs < 1000) return;
+  diagLastReportMs = now;
+  Serial.print(F("rx_pin D"));
+  Serial.print(COMMAND_RX_PIN);
+  Serial.print(F(" level "));
+  Serial.print(digitalRead(COMMAND_RX_PIN));
+  Serial.print(F(" bytes "));
+  Serial.print(diagBytes);
+  Serial.print(F(" good "));
+  Serial.print(diagGoodFrames);
+  Serial.print(F(" bad "));
+  Serial.print(diagBadFrames);
+  Serial.print(F(" pattern "));
+  Serial.print(static_cast<uint8_t>(commandedPattern));
+  Serial.print(F(" motor "));
+  Serial.print(diagMotorDuty);
+  Serial.print(F(" link "));
+  Serial.println(linkHealthy ? F("ok") : F("lost"));
+}
+#endif
 
 void enforceCommandTimeout() {
   if (!linkHealthy || millis() - lastValidFrameMs < COMMAND_TIMEOUT_MS) return;
@@ -216,6 +267,10 @@ void enforceCommandTimeout() {
 }
 
 void setup() {
+#ifdef UNO_DIAG
+  Serial.begin(115200);
+  Serial.println(F("uno diag"));
+#endif
   FastLED.addLeds<WS2812B, LED_PIN, GRB>(leds, LED_COUNT);
   FastLED.setBrightness(255);
   renderLeds(LedPattern::Off);
@@ -232,4 +287,7 @@ void setup() {
 void loop() {
   serviceCommandLink();
   enforceCommandTimeout();
+#ifdef UNO_DIAG
+  reportDiagnostics();
+#endif
 }
